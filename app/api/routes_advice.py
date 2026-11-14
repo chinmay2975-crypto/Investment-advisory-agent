@@ -1,5 +1,4 @@
 import json
-from datetime import datetime, timezone
 from collections.abc import Iterator
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -7,16 +6,14 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
+from app.agents import common
 from app.agents.advice.graph import ADVICE_STAGES, advice_graph
-from app.countries import UnknownCountryError, normalize_country_code
 from app.countries.base import GENERAL_INFORMATION_NOTICE
-from app.db.models import Goal, Holding, Investor, InvestorProfile, Recommendation
+from app.db.models import Goal, Investor, InvestorProfile, Recommendation
+from app.schemas.analysis import Lookback, PortfolioHoldingIn
 from app.db.session import get_db
 from app.dependencies import get_current_investor
-from app.schemas.analysis import Lookback, PortfolioHoldingIn
-from app.services.allocation import get_default_allocation
 from app.services.goal_simulation import apply_goal_simulation
-from app.services.goal_analysis import GoalAnalysisError, analyze_goal
 
 router = APIRouter(prefix="/advice", tags=["advice"])
 
@@ -89,70 +86,26 @@ def stream_advice(
     if profile is None:
         raise HTTPException(status_code=400, detail="Set up your investor profile first")
 
-    goal_dict = None
-    goal_analysis = None
+    goal = None
     if payload.goal_id is not None:
         goal = db.query(Goal).filter(Goal.investor_id == investor.id, Goal.id == payload.goal_id).first()
         if goal is None:
             raise HTTPException(status_code=404, detail="Goal not found")
-        goal_dict = {
-            field: getattr(goal, field)
-            for field in (
-                "category",
-                "target_amount",
-                "current_amount",
-                "target_date",
-                "contribution_cadence",
-                "contribution_amount",
-            )
-        }
-        try:
-            goal_analysis = analyze_goal(goal)
-        except GoalAnalysisError:
-            goal_analysis = None
 
-    holding_ages: dict[str, int] = {}
-    if payload.holdings is not None:
-        holdings = payload.holdings
-    else:
-        saved_holdings = db.query(Holding).filter(Holding.investor_id == investor.id).all()
-        holdings = [
-            PortfolioHoldingIn(ticker=h.ticker, quantity=h.quantity, cost_basis=h.cost_basis) for h in saved_holdings
-        ]
-        now = datetime.now(timezone.utc).replace(tzinfo=None)  # acquired_at is stored as naive UTC
-        for h in saved_holdings:  # earliest purchase per ticker, in whole months, for long/short-term tax notes
-            if h.acquired_at:
-                months = int((now - h.acquired_at).days / 30.4375)
-                key = h.ticker.strip().upper()
-                holding_ages[key] = max(months, holding_ages.get(key, 0))
-
-    country = payload.country or profile.country
     try:
-        country = normalize_country_code(country) if country else None
-        default_allocation = get_default_allocation(profile.risk_cadence)
-    except (UnknownCountryError, ValueError) as exc:
+        initial_state = common.initial_state(
+            db,
+            investor.id,
+            profile,
+            goal,
+            holdings=payload.holdings,
+            country=payload.country,
+            base_currency=payload.base_currency,
+            lookback=payload.lookback,
+        )
+    except ValueError as exc:  # unknown country or risk level, or neither holdings nor a country
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if not holdings and not country:
-        raise HTTPException(status_code=400, detail="No holdings found; select a country to get country-specific guidance")
-
-    initial_state = {
-        "profile": {
-            "risk_cadence": profile.risk_cadence,
-            "horizon_years": profile.horizon_years,
-            "preferences": profile.preferences,
-            "restrictions": profile.restrictions,
-        },
-        "goal": goal_dict,
-        "goal_analysis": goal_analysis,
-        "holding_ages": holding_ages,
-        "default_allocation": default_allocation,
-        "analysis_request": {
-            "holdings": [h.model_dump() for h in holdings],
-            "country": country,
-            "base_currency": payload.base_currency or profile.base_currency,
-            "lookback": payload.lookback,
-        },
-    }
+    goal_dict = initial_state["goal"]
     labels = dict(ADVICE_STAGES)
     order = [name for name, _ in ADVICE_STAGES]
 

@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 
 import { type Recommendation, useGoals, useRunScenario, useScenarios } from "@/api/hooks";
+import { type Position, PositionsCompact } from "@/components/AdvicePlan";
 import { EmptyState, ErrorState, LoadingCards, PageHeader } from "@/components/StateViews";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -17,7 +18,7 @@ const VARIANTS = [
 ] as const;
 
 function VariantCard({ label, icon, rec }: { label: string; icon: string; rec: Recommendation }) {
-  const p = rec.payload as { what?: string; goal_probability?: number; goal_probability_method?: string; target_allocation?: Record<string, number>; risks?: string[] };
+  const p = rec.payload as { what?: string; goal_probability?: number; goal_probability_method?: string; target_allocation?: Record<string, number>; risks?: string[]; positions?: Position[] };
   return (
     <Card>
       <CardHeader>
@@ -39,11 +40,15 @@ function VariantCard({ label, icon, rec }: { label: string; icon: string; rec: R
             </Badge>
           ))}
         </div>
+        {p.positions && p.positions.length > 0 && <PositionsCompact positions={p.positions} />}
         <ul className="list-disc pl-5 text-muted-foreground">
           {(p.risks ?? []).slice(0, 3).map((r) => (
             <li key={r}>{r}</li>
           ))}
         </ul>
+        <Button asChild variant="outline" size="sm" className="w-full">
+          <Link to={`/recommendations?id=${rec.id}`}>Trades, reasons and refinement →</Link>
+        </Button>
       </CardContent>
     </Card>
   );

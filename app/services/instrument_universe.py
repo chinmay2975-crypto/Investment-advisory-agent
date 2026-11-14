@@ -89,3 +89,38 @@ def shortlist(country: str, risk_cadence: str | None, restrictions: dict | None,
         per_sector[item["sector"]] = per_sector.get(item["sector"], 0) + 1
         picked.append(item)
     return core + picked
+
+
+def _aliases(item: dict, first_word_counts: dict[str, int]) -> set[str]:
+    """Lower-case strings that identify an instrument in free text: its ticker with and without the
+    exchange suffix, its full name, and the first word of its name when that word is unique in the
+    country's list ("titan", "infosys") and long enough not to match by accident."""
+    ticker = item["ticker"].lower()
+    aliases = {ticker, ticker.split(".")[0], item["name"].lower()}
+    first = item["name"].split()[0].lower()
+    if len(first) >= 4 and first_word_counts.get(first) == 1:
+        aliases.add(first)
+    return aliases
+
+
+def mentioned(country: str, text: str, restrictions: dict | None, held: set[str]) -> list[dict]:
+    """Instruments from the country's list that the investor named in `text` (a refinement request
+    or constraint), with metrics, so the model can add them even if the screen did not pick them."""
+    import re
+
+    words = set(re.findall(r"[a-z0-9&.\-]+", (text or "").lower()))
+    words |= {w.strip(".-") for w in words}  # "tcs." at the end of a sentence
+    lowered = " " + re.sub(r"\s+", " ", (text or "").lower()) + " "
+    items = [i for i in load_universe(country) if not _excluded(i, restrictions or {}) and i["ticker"] not in held]
+    counts: dict[str, int] = {}
+    for i in load_universe(country):
+        first = i["name"].split()[0].lower()
+        counts[first] = counts.get(first, 0) + 1
+    named = [
+        i for i in items
+        if any((alias in words) if " " not in alias else (f" {alias} " in lowered) for alias in _aliases(i, counts))
+    ]
+    if not named:
+        return []
+    metrics = compute_metrics(price_data.fetch_batch_closes([i["ticker"] for i in items], "1y"))
+    return [{**i, **metrics[i["ticker"]]} for i in named if i["ticker"] in metrics]

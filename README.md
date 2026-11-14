@@ -26,16 +26,25 @@ out against the market.
   - Metrics: return, volatility, Sharpe, beta, max drawdown and concentration (HHI).
   - Breakdowns by country, sector, asset class and currency.
   - The market is inferred from ticker suffixes (`.NS`/`.BO`, `.L`, none), and you can override it.
-- **Streaming advice:**
-  - The advice agent streams its stages and the sections of its suggestion over Server-Sent
-    Events.
-  - Each suggestion covers what to do, why, the expected behaviour and the risks.
+- **Position-level suggestions, everywhere:**
+  - Advice, goal-based recommendations, refinement and scenarios all run one pipeline: portfolio
+    analysis, then a screen of verified instruments, then one LLM call, then a plan built in code.
+  - The model picks only from your holdings and a curated list of 125 instruments (India, US, UK)
+    checked against live prices, so it cannot invent tickers.
+  - Each suggestion gives a target weight, an action (buy / add / hold / trim / sell) and a
+    one-line reason per instrument.
+  - Code turns the weights into whole-unit trades at live prices, with a tax note on each sale,
+    and splits each regular contribution across the positions.
+- **Streaming advice:** the advice agent streams its stages and the sections of its suggestion over
+  Server-Sent Events.
 - **Simulated goal probability:** 5,000 lognormal market paths per suggestion, using
   country-specific capital-market assumptions. The LLM's own guess is kept only for comparison.
-- **Refinement chat:** a request such as "remove Apple and add more bonds" is split by the LLM
-  into separate constraints. Later turns can cancel earlier constraints.
-- **Scenarios:** conservative, balanced and aggressive variants side by side, each with its own
-  simulated probability.
+- **Refinement chat:**
+  - A request such as "remove Apple and add ICICI Bank" is split by the LLM into separate
+    constraints, and later turns can cancel earlier ones.
+  - Any curated instrument you name is offered to the model, even if the screen did not pick it.
+- **Scenarios:** conservative, balanced and aggressive portfolios side by side, from a single LLM
+  call, each with its own positions, trades and simulated probability.
 - **Self-assessment (Reflexion):**
   - 30 days after a suggestion, its real return is compared with two things: the return the
     simulation expected, and the market benchmark over the same window.

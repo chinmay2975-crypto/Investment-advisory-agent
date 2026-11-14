@@ -1,8 +1,9 @@
+from app.agents import common
 from app.agents.scenario.state import ScenarioState
-from app.llm.factory import get_router
-from app.schemas.recommendation import RecommendationOutput
+from app.schemas.recommendation import ScenarioOutput
+from app.services import advice_plan
 from app.services.allocation import get_default_allocation
-from app.services.recommendation_engine import build_prompt
+from app.services.recommendation_engine import build_scenario_prompt
 
 VARIANTS = ["conservative", "balanced", "aggressive"]
 VARIANT_RISK_CADENCE = {
@@ -10,31 +11,29 @@ VARIANT_RISK_CADENCE = {
     "balanced": "Balanced",
     "aggressive": "Aggressive",
 }
+# The widest candidate list, so all three variants choose from the same verified instruments.
+SCREEN_RISK = "Aggressive"
 
 
-def _run_variant(state: ScenarioState, variant: str) -> dict:
-    risk_cadence = VARIANT_RISK_CADENCE[variant]
-    variant_profile = {**state["profile"], "risk_cadence": risk_cadence}
-    default_allocation = get_default_allocation(risk_cadence)
-
-    prompt = build_prompt(
-        variant_profile,
-        state["goal"],
-        state.get("goal_analysis"),
-        state.get("context_docs") or [],
-        default_allocation,
-    )
-    output, provider_name = get_router().generate(prompt, RecommendationOutput)
-    return {variant: output.model_dump(), f"{variant}_provider": provider_name}
+def prepare_node(state: ScenarioState) -> dict:
+    """Portfolio analysis, country conventions, market context and verified candidates (no LLM)."""
+    return {"context": common.prepare_context(state["initial"], screen_risk=SCREEN_RISK)}
 
 
-def conservative_node(state: ScenarioState) -> dict:
-    return _run_variant(state, "conservative")
+def generate_node(state: ScenarioState) -> dict:
+    """One LLM call returns all three variants; each is then validated and turned into a plan in code."""
+    ctx = state["context"]
+    allocations = {cadence: get_default_allocation(cadence) for cadence in VARIANT_RISK_CADENCE.values()}
+    prompt = build_scenario_prompt(ctx, allocations)
 
+    def to_plans(output: ScenarioOutput) -> dict:
+        plans = {}
+        for variant in VARIANTS:
+            try:
+                plans[variant] = common.build_plan(ctx, getattr(output, variant).model_dump())
+            except advice_plan.UnusableAdviceError as exc:
+                raise advice_plan.UnusableAdviceError(f"The {variant} portfolio had no usable positions. {exc}") from exc
+        return plans
 
-def balanced_node(state: ScenarioState) -> dict:
-    return _run_variant(state, "balanced")
-
-
-def aggressive_node(state: ScenarioState) -> dict:
-    return _run_variant(state, "aggressive")
+    plans, provider = common.generate_plan(prompt, ScenarioOutput, to_plans)
+    return {**plans, "llm_provider": provider}

@@ -140,3 +140,23 @@ export function ContributionSplit({ plan, currency }: { plan: ContributionPlan; 
     </div>
   );
 }
+
+/** One line per position: for side-by-side comparisons such as the scenario cards. */
+export function PositionsCompact({ positions }: { positions: Position[] }) {
+  return (
+    <ul className="divide-y rounded-md border">
+      {positions.map((p) => (
+        <li key={p.ticker} className="flex items-center justify-between gap-2 px-2.5 py-1.5" title={p.reason}>
+          <span className="min-w-0">
+            <span className="font-medium">{p.ticker}</span>
+            <span className="block truncate text-xs text-muted-foreground">{p.name}</span>
+          </span>
+          <span className="flex shrink-0 items-center gap-2">
+            <ActionBadge action={p.action} />
+            <span className="w-12 text-right font-medium tabular-nums">{p.target_weight.toFixed(0)}%</span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}

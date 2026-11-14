@@ -2,13 +2,9 @@ from typing import TypedDict
 
 
 class ScenarioState(TypedDict, total=False):
-    profile: dict
-    goal: dict
-    goal_analysis: dict | None
-    context_docs: list[dict]
-    conservative: dict
-    conservative_provider: str
+    initial: dict  # app.agents.common.initial_state(...)
+    context: dict  # prepared suggestion context shared by all three variants
+    conservative: dict  # finished plans (recommendation payloads)
     balanced: dict
-    balanced_provider: str
     aggressive: dict
-    aggressive_provider: str
+    llm_provider: str

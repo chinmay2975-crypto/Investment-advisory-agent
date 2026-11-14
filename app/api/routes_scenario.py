@@ -1,24 +1,19 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from app.agents import common
 from app.agents.scenario.graph import scenario_graph
 from app.db.models import Goal, Investor, InvestorProfile, Recommendation, ScenarioRun
 from app.db.session import get_db
 from app.dependencies import require_self
 from app.schemas.scenario import ScenarioRunRead
-from app.services.chroma_client import query_context
 from app.services.goal_simulation import apply_goal_simulation
-from app.services.goal_analysis import GoalAnalysisError, analyze_goal
 
 router = APIRouter(
     prefix="/investors/{investor_id}/goals/{goal_id}/scenarios",
     tags=["scenarios"],
     dependencies=[Depends(require_self)],
 )
-
-
-def _to_dict(model, fields: list[str]) -> dict:
-    return {field: getattr(model, field) for field in fields}
 
 
 @router.post("/", response_model=ScenarioRunRead)
@@ -36,32 +31,13 @@ def create_scenario_run(investor_id: int, goal_id: int, db: Session = Depends(ge
         raise HTTPException(status_code=404, detail="Goal not found")
 
     try:
-        goal_analysis = analyze_goal(goal)
-    except GoalAnalysisError:
-        goal_analysis = None
+        initial = common.initial_state(db, investor_id, profile, goal)
+    except ValueError as exc:  # unknown risk level or country, or nothing to work with
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    goal_dict = initial["goal"]
 
-    context_docs = query_context(f"{goal.category} investing outlook across risk cadences")
-
-    profile_dict = _to_dict(profile, ["risk_cadence", "horizon_years", "preferences", "restrictions"])
-    goal_dict = _to_dict(
-        goal,
-        [
-            "category",
-            "target_amount",
-            "current_amount",
-            "target_date",
-            "contribution_cadence",
-            "contribution_amount",
-        ],
-    )
-
-    state = {
-        "profile": profile_dict,
-        "goal": goal_dict,
-        "goal_analysis": goal_analysis,
-        "context_docs": context_docs,
-    }
-    result = scenario_graph.invoke(state)
+    result = scenario_graph.invoke({"initial": initial})
+    country_code = result["context"]["country_code"]
 
     recommendations = {}
     for variant in ("conservative", "balanced", "aggressive"):
@@ -69,8 +45,8 @@ def create_scenario_run(investor_id: int, goal_id: int, db: Session = Depends(ge
             investor_id=investor_id,
             goal_id=goal_id,
             status="pending",
-            payload=apply_goal_simulation(result[variant], goal_dict, profile.country),
-            llm_provider=result[f"{variant}_provider"],
+            payload=apply_goal_simulation(result[variant], goal_dict, country_code),
+            llm_provider=result["llm_provider"],
         )
         db.add(recommendation)
         recommendations[variant] = recommendation

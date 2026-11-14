@@ -1,20 +1,16 @@
-from langgraph.graph import StateGraph, START, END
+from langgraph.graph import END, START, StateGraph
 
-from app.agents.scenario.nodes import aggressive_node, balanced_node, conservative_node
+from app.agents.scenario.nodes import generate_node, prepare_node
 from app.agents.scenario.state import ScenarioState
 
 
 def build_scenario_graph():
     graph = StateGraph(ScenarioState)
-
-    graph.add_node("conservative", conservative_node)
-    graph.add_node("balanced", balanced_node)
-    graph.add_node("aggressive", aggressive_node)
-
-    for key in ("conservative", "balanced", "aggressive"):
-        graph.add_edge(START, key)
-        graph.add_edge(key, END)
-
+    graph.add_node("prepare", prepare_node)
+    graph.add_node("generate", generate_node)
+    graph.add_edge(START, "prepare")
+    graph.add_edge("prepare", "generate")
+    graph.add_edge("generate", END)
     return graph.compile()
 
 

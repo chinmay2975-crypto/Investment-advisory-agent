@@ -49,3 +49,11 @@ class AdviceOutput(BaseModel):
     expected_behavior: str
     goal_probability: float
     risks: list[str]
+
+
+class ScenarioOutput(BaseModel):
+    """Three alternative portfolios from one LLM call (one prompt instead of three)."""
+
+    conservative: AdviceOutput
+    balanced: AdviceOutput
+    aggressive: AdviceOutput

@@ -1,185 +1,19 @@
-from app.llm.router import LLMRouter
-from app.schemas.recommendation import RecommendationOutput
+"""Prompts for every suggestion the system makes: advice, goal-based recommendations, refinement
+and scenarios. All of them share one context block (market, investor, goal, portfolio, current
+holdings, verified candidates) and differ only in the final instructions, so every pipeline is
+position-level and picks from the same verified instruments.
 
-PROMPT_TEMPLATE = """You are an investment advisory assistant generating a structured recommendation.
-
-INVESTOR PROFILE
-- Risk cadence: {risk_cadence}
-- Horizon: {horizon_years} years
-- Preferences: {preferences}
-- Restrictions: {restrictions}
-- Default allocation template for this risk cadence: {default_allocation}
-
-GOAL
-- Category: {goal_category}
-- Target amount: {target_amount}
-- Current amount: {current_amount}
-- Target date: {target_date}
-{goal_analysis_section}
-MARKET CONTEXT (retrieved, cite what you use and its source/date; do not treat as guaranteed future fact)
-{context_section}
-
-INSTRUCTIONS
-Respond with a structured recommendation. Keep these strictly separate:
-- `what`: the concrete recommended action — a short summary plus target_allocation (percentages by asset class) and suggested_instruments (specific funds/ETFs/tickers).
-- `why`: the rationale, grounded in the investor profile, goal, and the market context above.
-- `expected_behavior`: how this recommendation is expected to behave (an estimate/projection, not a guarantee).
-- `goal_probability`: your estimated probability (0.0-1.0) that this recommendation meets the goal by the target date.
-- `risks`: a list of specific risks or caveats, including anything from the market context that could invalidate the assumptions above.
-Do not blend rationale, prediction, or fact into `what` — keep it purely the recommended action.
+Prompts are kept compact on purpose: one-line rows, capped context, word limits on the answer.
 """
 
-
-def _grounding_sections(
-    profile: dict,
-    goal: dict,
-    goal_analysis: dict | None,
-    context_docs: list[dict],
-) -> tuple[str, str]:
-    if goal_analysis:
-        goal_analysis_section = (
-            f"- Contribution: {goal['contribution_amount']} per {goal.get('contribution_cadence')}\n"
-            f"- Required annual return to meet goal: {goal_analysis['required_annual_return']:.4f}\n"
-            f"- Projected value at {goal_analysis['assumed_annual_return']:.4f} assumed return: "
-            f"{goal_analysis['projected_value']:.2f}\n"
-            f"- Contributions currently sufficient: {goal_analysis['is_sufficient']}\n"
-        )
-    else:
-        goal_analysis_section = "- No contribution plan set; goal sufficiency not computed.\n"
-
-    if context_docs:
-        context_section = "\n".join(
-            f"- [{doc['metadata'].get('category', 'unknown')} | {doc['metadata'].get('source', 'unknown')} "
-            f"| as of {doc['metadata'].get('as_of', 'unknown')}] {doc['text']}"
-            for doc in context_docs
-        )
-    else:
-        context_section = "- No market context retrieved."
-
-    return goal_analysis_section, context_section
-
-
-def build_prompt(
-    profile: dict,
-    goal: dict,
-    goal_analysis: dict | None,
-    context_docs: list[dict],
-    default_allocation: dict,
-) -> str:
-    goal_analysis_section, context_section = _grounding_sections(profile, goal, goal_analysis, context_docs)
-
-    return PROMPT_TEMPLATE.format(
-        risk_cadence=profile.get("risk_cadence"),
-        horizon_years=profile.get("horizon_years"),
-        preferences=profile.get("preferences") or {},
-        restrictions=profile.get("restrictions") or {},
-        default_allocation=default_allocation,
-        goal_category=goal.get("category"),
-        target_amount=goal.get("target_amount"),
-        current_amount=goal.get("current_amount"),
-        target_date=goal.get("target_date"),
-        goal_analysis_section=goal_analysis_section,
-        context_section=context_section,
-    )
-
-
-REFINEMENT_TEMPLATE = """You are an investment advisory assistant refining a previous structured recommendation
-based on the investor's follow-up request.
-
-INVESTOR PROFILE
-- Risk cadence: {risk_cadence}
-- Horizon: {horizon_years} years
-- Preferences: {preferences}
-- Restrictions: {restrictions}
-- Default allocation template for this risk cadence: {default_allocation}
-
-GOAL
-- Category: {goal_category}
-- Target amount: {target_amount}
-- Current amount: {current_amount}
-- Target date: {target_date}
-{goal_analysis_section}
-MARKET CONTEXT (retrieved, cite what you use and its source/date; do not treat as guaranteed future fact)
-{context_section}
-
-PRIOR RECOMMENDATION (turn {prior_turn_number})
-- What: {prior_what}
-- Target allocation: {prior_allocation}
-- Instruments: {prior_instruments}
-
-ACTIVE CONSTRAINTS FROM THIS CONVERSATION (must all still be honored, not just the newest one)
-- Exclusions: {exclusions}
-- Tilts: {tilts}
-- Other: {other}
-
-USER'S NEW REFINEMENT REQUEST
-"{user_message}"
-
-INSTRUCTIONS
-Produce an updated structured recommendation that satisfies ALL active constraints above plus the
-new request, while staying grounded in the same investor profile, goal, and market context. Keep
-these strictly separate:
-- `what`: the concrete recommended action — a short summary plus target_allocation (percentages by
-  asset class) and suggested_instruments (specific funds/ETFs/tickers).
-- `why`: the rationale, grounded in the investor profile, goal, market context, and how this
-  addresses the refinement request without dropping earlier constraints.
-- `expected_behavior`: how this recommendation is expected to behave (an estimate/projection, not a
-  guarantee).
-- `goal_probability`: your estimated probability (0.0-1.0) that this recommendation meets the goal
-  by the target date.
-- `risks`: a list of specific risks or caveats.
-Do not blend rationale, prediction, or fact into `what` — keep it purely the recommended action.
-"""
-
-
-def build_refinement_prompt(
-    profile: dict,
-    goal: dict,
-    goal_analysis: dict | None,
-    context_docs: list[dict],
-    default_allocation: dict,
-    prior_recommendation: dict,
-    active_constraints: dict,
-    user_message: str,
-    turn_number: int,
-) -> str:
-    goal_analysis_section, context_section = _grounding_sections(profile, goal, goal_analysis, context_docs)
-
-    return REFINEMENT_TEMPLATE.format(
-        risk_cadence=profile.get("risk_cadence"),
-        horizon_years=profile.get("horizon_years"),
-        preferences=profile.get("preferences") or {},
-        restrictions=profile.get("restrictions") or {},
-        default_allocation=default_allocation,
-        goal_category=goal.get("category"),
-        target_amount=goal.get("target_amount"),
-        current_amount=goal.get("current_amount"),
-        target_date=goal.get("target_date"),
-        goal_analysis_section=goal_analysis_section,
-        context_section=context_section,
-        prior_turn_number=turn_number - 1 if turn_number > 1 else 1,
-        prior_what=prior_recommendation.get("what"),
-        prior_allocation=prior_recommendation.get("target_allocation"),
-        prior_instruments=prior_recommendation.get("suggested_instruments"),
-        exclusions=active_constraints.get("exclusions") or [],
-        tilts=active_constraints.get("tilts") or [],
-        other=active_constraints.get("other") or [],
-        user_message=user_message,
-    )
-
-
-def generate_recommendation(prompt: str, router: LLMRouter) -> tuple[RecommendationOutput, str]:
-    return router.generate(prompt, RecommendationOutput)
-
-
-ADVICE_TEMPLATE = """You are an investment information assistant. Produce a specific, position-level portfolio
+CONTEXT_TEMPLATE = """You are an investment information assistant. Produce a specific, position-level portfolio
 suggestion for this investor. It is general information, not licensed advice. Amounts are in {currency}.
 
 MARKET: {country_name}; benchmark {benchmark_name}; risk-free rate {risk_free_rate:.2%}
 Tax rules ({tax_as_of}): {tax_summary}
 Tax-advantaged accounts: {accounts}
 
-INVESTOR: {risk_cadence} risk, {horizon_years}-year horizon. Guideline mix for this risk level: {default_allocation}.
+INVESTOR: {investor_line}
 Preferences: {preferences}. Restrictions: {restrictions}.
 
 GOAL
@@ -195,12 +29,17 @@ screened from a curated list by 1-year return per unit of risk
 
 RECENT MARKET CONTEXT (not guaranteed fact)
 {context_section}
+"""
 
-INSTRUCTIONS
-- positions: one entry for EVERY current holding (target_weight 0 means sell it all) plus any
+POSITION_RULES = """- positions: one entry for EVERY current holding (target_weight 0 means sell it all) plus any
   candidates you add. Use only tickers listed above, written exactly. target_weight is a percent of the
-  whole portfolio and all weights must sum to 100. Aim for {min_positions}-10 positions above 0, no
-  single stock above {stock_cap}%, and an asset mix close to the guideline unless the goal justifies otherwise.
+  whole portfolio and all weights must sum to 100. Aim for {min_positions}-10 positions above 0. Fill the
+  guideline's bond share with bond funds; use a cash-like fund only for a small liquidity reserve."""
+
+ADVICE_INSTRUCTIONS = """
+INSTRUCTIONS
+{position_rules} Keep any
+  single stock at or below {stock_cap}% and the asset mix close to the guideline unless the goal justifies otherwise.
 - reason: ONE sentence, at most 25 words, specific to that instrument and citing a number shown above.
   Do not sell a holding only because of one weak year; say what replaces it.
 - what: 1-2 sentences naming the main moves by ticker.
@@ -210,11 +49,51 @@ INSTRUCTIONS
 - risks: 3-4 short, specific items (include currency risk for any non-{currency} exposure).
 """
 
+REFINEMENT_INSTRUCTIONS = """
+PREVIOUS SUGGESTION (turn {prior_turn}) -- start from this and change only what the request requires
+- Summary: {prior_what}
+- Positions (ticker target%): {prior_positions}
+
+CONSTRAINTS FROM THIS CONVERSATION (all must still hold, not just the newest)
+- Exclusions: {exclusions}
+- Tilts: {tilts}
+- Other: {other}
+
+THE INVESTOR NOW ASKS: "{user_message}"
+
+INSTRUCTIONS
+{position_rules} Keep any
+  single stock at or below {stock_cap}% unless the investor explicitly asks otherwise.
+- Apply the request and every constraint. An excluded instrument gets target_weight 0. If the investor
+  asks for something that is not in CURRENT HOLDINGS or CANDIDATES, do not invent a ticker: use the
+  closest listed alternative and say so in `why`.
+- reason: ONE sentence, at most 25 words; for changed positions say how the request changed them.
+- what: 1-2 sentences naming what changed versus the previous suggestion, by ticker.
+- why: at most 90 words. expected_behavior: at most 50 words; an estimate, not a guarantee.
+- goal_probability: 0.0-1.0 estimate. risks: 3-4 short, specific items.
+"""
+
+SCENARIO_INSTRUCTIONS = """
+INSTRUCTIONS
+Produce THREE alternative portfolios for the same investor and goal, so they can be compared:
+- conservative: asset mix near {conservative_mix}; no single stock above {conservative_cap}%.
+- balanced: asset mix near {balanced_mix}; no single stock above {balanced_cap}%.
+- aggressive: asset mix near {aggressive_mix}; no single stock above {aggressive_cap}%.
+The three must differ meaningfully in bond/cash share and in how much single-stock risk they take.
+For EACH of the three:
+{position_rules}
+- reason: ONE sentence, at most 15 words, specific to that instrument.
+- what: one sentence naming the main moves by ticker.
+- why: at most 45 words. expected_behavior: at most 30 words; an estimate, not a guarantee.
+- goal_probability: 0.0-1.0 estimate. risks: 2-3 short items.
+"""
+
 STOCK_CAP = {"Conservative": 10, "Balanced": 15, "Aggressive": 20}
 MAX_CONTEXT_DOCS = 5
 MAX_CONTEXT_CHARS = 280
 
 
+# --------------------------------------------------------------------------- sections
 def _goal_section(goal: dict | None, goal_analysis: dict | None) -> str:
     if not goal:
         return "- No specific goal selected; plan for long-term growth suited to this profile.\n"
@@ -222,14 +101,35 @@ def _goal_section(goal: dict | None, goal_analysis: dict | None) -> str:
         f"- {goal.get('category')}: reach {goal.get('target_amount')} by {str(goal.get('target_date'))[:10]}, "
         f"{goal.get('current_amount')} saved so far\n"
     )
-    goal_analysis_section, _ = _grounding_sections({}, goal, goal_analysis, [])
-    return lines + goal_analysis_section
+    if goal_analysis:
+        lines += (
+            f"- Contribution: {goal.get('contribution_amount')} per {goal.get('contribution_cadence')}\n"
+            f"- Required annual return to meet goal: {goal_analysis['required_annual_return']:.4f}\n"
+            f"- Projected value at {goal_analysis['assumed_annual_return']:.4f} assumed return: "
+            f"{goal_analysis['projected_value']:.2f}\n"
+            f"- Contributions currently sufficient: {goal_analysis['is_sufficient']}\n"
+        )
+    else:
+        lines += "- No contribution plan set; goal sufficiency not computed.\n"
+    return lines
 
 
 def _pct(value, signed: bool = False) -> str:
     if value is None:
         return "n/a"
     return f"{value:+.0%}" if signed else f"{value:.0%}"
+
+
+def _num(value) -> str:
+    return "n/a" if value is None else f"{value:.2f}"
+
+
+def _rounded(weights: dict) -> str:
+    return ", ".join(f"{k} {v:.0%}" for k, v in sorted(weights.items(), key=lambda kv: kv[1], reverse=True))
+
+
+def _mix(allocation: dict) -> str:
+    return ", ".join(f"{k} {v}%" for k, v in allocation.items())
 
 
 def _portfolio_section(analysis: dict | None, diagnostics: list[dict]) -> str:
@@ -258,14 +158,6 @@ def _portfolio_section(analysis: dict | None, diagnostics: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _num(value) -> str:
-    return "n/a" if value is None else f"{value:.2f}"
-
-
-def _rounded(weights: dict) -> str:
-    return ", ".join(f"{k} {v:.0%}" for k, v in sorted(weights.items(), key=lambda kv: kv[1], reverse=True))
-
-
 def _distinct_docs(docs: list[dict]) -> list[dict]:
     """Daily index closes for the same index are near-duplicates: keep the most recent of each,
     so the context budget goes to different facts."""
@@ -277,6 +169,17 @@ def _distinct_docs(docs: list[dict]) -> list[dict]:
         if key not in latest or str(meta.get("as_of", "")) > str((latest[key].get("metadata") or {}).get("as_of", "")):
             latest[key] = doc
     return list(latest.values())[:MAX_CONTEXT_DOCS]
+
+
+def _context_section(context_docs: list[dict]) -> str:
+    docs = _distinct_docs(context_docs or [])
+    if not docs:
+        return "- No market context retrieved."
+    return "\n".join(
+        f"- [{doc['metadata'].get('category', 'unknown')} | {doc['metadata'].get('source', 'unknown')} "
+        f"| as of {doc['metadata'].get('as_of', 'unknown')}] {doc['text'][:MAX_CONTEXT_CHARS]}"
+        for doc in docs
+    )
 
 
 def _holdings_section(diagnostics: list[dict]) -> str:
@@ -300,39 +203,91 @@ def _candidates_section(candidates: list[dict]) -> str:
     )
 
 
-def build_advice_prompt(
-    profile: dict,
-    goal: dict | None,
-    goal_analysis: dict | None,
-    context_docs: list[dict],
-    default_allocation: dict,
-    country_context: dict,
-    portfolio_analysis: dict | None,
-    holding_diagnostics: list[dict] | None = None,
-    candidates: list[dict] | None = None,
-) -> str:
-    docs = [{**doc, "text": doc["text"][:MAX_CONTEXT_CHARS]} for doc in _distinct_docs(context_docs or [])]
-    _, context_section = _grounding_sections(profile, goal or {}, None, docs)
-    has_holdings = bool(portfolio_analysis and portfolio_analysis.get("holdings"))
-    return ADVICE_TEMPLATE.format(
-        country_name=country_context["name"],
-        currency=country_context["currency"],
-        benchmark_name=country_context["benchmark_name"],
-        risk_free_rate=country_context["risk_free_rate"],
-        tax_as_of=country_context["tax_as_of"],
-        tax_summary=" ".join(country_context["tax_summary"]),
-        accounts=", ".join(country_context["tax_advantaged_accounts"]),
-        risk_cadence=profile.get("risk_cadence"),
-        horizon_years=profile.get("horizon_years"),
+# --------------------------------------------------------------------------- shared context
+def _context(ctx: dict, investor_line: str) -> str:
+    """`ctx` is the prepared suggestion context (see app.services.suggestion_context): profile, goal,
+    goal_analysis, country_context, portfolio_analysis, holding_diagnostics, candidates, context_docs."""
+    profile, country = ctx["profile"], ctx["country_context"]
+    analysis = ctx.get("portfolio_analysis")
+    diagnostics = ctx.get("holding_diagnostics") or []
+    return CONTEXT_TEMPLATE.format(
+        country_name=country["name"],
+        currency=country["currency"],
+        benchmark_name=country["benchmark_name"],
+        risk_free_rate=country["risk_free_rate"],
+        tax_as_of=country["tax_as_of"],
+        tax_summary=" ".join(country["tax_summary"]),
+        accounts=", ".join(country["tax_advantaged_accounts"]),
+        investor_line=investor_line,
         preferences=profile.get("preferences") or "none",
         restrictions=profile.get("restrictions") or "none",
-        default_allocation=", ".join(f"{k} {v}%" for k, v in default_allocation.items()),
-        goal_section=_goal_section(goal, goal_analysis),
-        portfolio_section=_portfolio_section(portfolio_analysis, holding_diagnostics or []),
-        lookback=(portfolio_analysis or {}).get("lookback", "1y"),
-        holdings_section=_holdings_section(holding_diagnostics or []),
-        candidates_section=_candidates_section(candidates or []),
-        context_section=context_section,
-        min_positions=4 if has_holdings else 5,
+        goal_section=_goal_section(ctx.get("goal"), ctx.get("goal_analysis")),
+        portfolio_section=_portfolio_section(analysis, diagnostics),
+        lookback=(analysis or {}).get("lookback", "1y"),
+        holdings_section=_holdings_section(diagnostics),
+        candidates_section=_candidates_section(ctx.get("candidates") or []),
+        context_section=_context_section(ctx.get("context_docs") or []),
+    )
+
+
+def _position_rules(ctx: dict) -> str:
+    has_holdings = bool((ctx.get("portfolio_analysis") or {}).get("holdings"))
+    return POSITION_RULES.format(min_positions=4 if has_holdings else 5)
+
+
+def _investor_line(profile: dict, default_allocation: dict) -> str:
+    return (
+        f"{profile.get('risk_cadence')} risk, {profile.get('horizon_years')}-year horizon. "
+        f"Guideline mix for this risk level: {_mix(default_allocation)}."
+    )
+
+
+# --------------------------------------------------------------------------- prompts
+def build_advice_prompt(ctx: dict) -> str:
+    profile = ctx["profile"]
+    return _context(ctx, _investor_line(profile, ctx["default_allocation"])) + ADVICE_INSTRUCTIONS.format(
+        position_rules=_position_rules(ctx),
         stock_cap=STOCK_CAP.get(profile.get("risk_cadence") or "", 15),
+        currency=ctx["country_context"]["currency"],
+    )
+
+
+def _prior_positions(prior: dict) -> str:
+    positions = [p for p in prior.get("positions") or [] if (p.get("target_weight") or 0) > 0]
+    if positions:
+        return ", ".join(f"{p['ticker']} {p['target_weight']:g}" for p in positions)
+    # suggestions made before positions existed only carry an asset mix and instrument names
+    return f"not position-level; mix {prior.get('target_allocation')}, instruments {prior.get('suggested_instruments')}"
+
+
+def build_refinement_prompt(ctx: dict, prior_recommendation: dict, active_constraints: dict, user_message: str, turn_number: int) -> str:
+    profile = ctx["profile"]
+    return _context(ctx, _investor_line(profile, ctx["default_allocation"])) + REFINEMENT_INSTRUCTIONS.format(
+        prior_turn=turn_number - 1 if turn_number > 1 else 1,
+        prior_what=prior_recommendation.get("what"),
+        prior_positions=_prior_positions(prior_recommendation),
+        exclusions=active_constraints.get("exclusions") or "none",
+        tilts=active_constraints.get("tilts") or "none",
+        other=active_constraints.get("other") or "none",
+        user_message=user_message.replace('"', "'"),
+        position_rules=_position_rules(ctx),
+        stock_cap=STOCK_CAP.get(profile.get("risk_cadence") or "", 15),
+    )
+
+
+def build_scenario_prompt(ctx: dict, allocations: dict[str, dict]) -> str:
+    """`allocations` maps Conservative/Balanced/Aggressive to their guideline mixes."""
+    profile = ctx["profile"]
+    investor_line = (
+        f"{profile.get('horizon_years')}-year horizon; usual risk level {profile.get('risk_cadence')} "
+        "(three risk levels are requested below)."
+    )
+    return _context(ctx, investor_line) + SCENARIO_INSTRUCTIONS.format(
+        conservative_mix=_mix(allocations["Conservative"]),
+        balanced_mix=_mix(allocations["Balanced"]),
+        aggressive_mix=_mix(allocations["Aggressive"]),
+        conservative_cap=STOCK_CAP["Conservative"],
+        balanced_cap=STOCK_CAP["Balanced"],
+        aggressive_cap=STOCK_CAP["Aggressive"],
+        position_rules=_position_rules(ctx),
     )

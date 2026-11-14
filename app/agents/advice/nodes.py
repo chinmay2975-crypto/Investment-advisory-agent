@@ -59,26 +59,24 @@ def screen_instruments_node(state: AdviceState) -> dict:
     analysis = state.get("portfolio_analysis")
     held = {h["ticker"] for h in (analysis or {}).get("holdings", [])}
     profile = state["profile"]
+    country, restrictions = state["country_code"], profile.get("restrictions")
+    candidates = instrument_universe.shortlist(
+        country, state.get("screen_risk") or profile.get("risk_cadence"), restrictions, held
+    )
+    if state.get("mention_text"):  # instruments the investor named are offered even if the screen skipped them
+        offered = {c["ticker"] for c in candidates}
+        candidates += [
+            c for c in instrument_universe.mentioned(country, state["mention_text"], restrictions, held)
+            if c["ticker"] not in offered
+        ]
     return {
-        "candidates": instrument_universe.shortlist(
-            state["country_code"], profile.get("risk_cadence"), profile.get("restrictions"), held
-        ),
-        "holding_diagnostics": advice_plan.holding_diagnostics(analysis, state.get("holding_ages"), state["country_code"]),
+        "candidates": candidates,
+        "holding_diagnostics": advice_plan.holding_diagnostics(analysis, state.get("holding_ages"), country),
     }
 
 
 def generate_advice_node(state: AdviceState) -> dict:
-    prompt = build_advice_prompt(
-        profile=state["profile"],
-        goal=state.get("goal"),
-        goal_analysis=state.get("goal_analysis"),
-        context_docs=state.get("context_docs") or [],
-        default_allocation=state["default_allocation"],
-        country_context=state["country_context"],
-        portfolio_analysis=state.get("portfolio_analysis"),
-        holding_diagnostics=state.get("holding_diagnostics") or [],
-        candidates=state.get("candidates") or [],
-    )
+    prompt = build_advice_prompt(state)
     output, provider_name = get_router().generate(prompt, AdviceOutput)
     return {"advice_output": output.model_dump(), "advice_prompt": prompt, "llm_provider": provider_name}
 

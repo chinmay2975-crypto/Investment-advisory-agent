@@ -1,9 +1,10 @@
 from pydantic import BaseModel, Field
 
+from app.agents import common
 from app.agents.refinement.state import RefinementState
 from app.llm.base import ProviderError
 from app.llm.factory import get_router
-from app.schemas.recommendation import RecommendationOutput
+from app.schemas.recommendation import AdviceOutput
 from app.services.recommendation_engine import build_refinement_prompt
 
 EXCLUSION_KEYWORDS = ("remove", "exclude", "drop", "avoid", "no more", "don't want", "get rid of")
@@ -76,17 +77,22 @@ def classify_constraint_node(state: RefinementState) -> dict:
     return {"active_constraints": constraints}
 
 
+def prepare_context_node(state: RefinementState) -> dict:
+    """Portfolio analysis and verified candidates (no LLM). Any curated instrument the investor
+    named in this request or in an earlier constraint is added to the candidates."""
+    constraints = state.get("active_constraints") or _empty_constraints()
+    said = " ".join([state.get("user_message", ""), *(c for key in BUCKETS for c in constraints.get(key, []))])
+    return {"context": common.prepare_context(state["initial"], mention_text=said)}
+
+
 def refine_recommendation_node(state: RefinementState) -> dict:
+    ctx = state["context"]
     prompt = build_refinement_prompt(
-        profile=state["profile"],
-        goal=state["goal"],
-        goal_analysis=state.get("goal_analysis"),
-        context_docs=state.get("context_docs") or [],
-        default_allocation=state["default_allocation"],
+        ctx,
         prior_recommendation=state["prior_recommendation"],
         active_constraints=state.get("active_constraints") or _empty_constraints(),
         user_message=state.get("user_message", ""),
         turn_number=state.get("turn_number", 1),
     )
-    output, provider_name = get_router().generate(prompt, RecommendationOutput)
-    return {"new_recommendation": output.model_dump(), "llm_provider": provider_name}
+    plan, provider_name = common.generate_plan(prompt, AdviceOutput, lambda output: common.build_plan(ctx, output.model_dump()))
+    return {"new_recommendation": plan, "llm_provider": provider_name}
