@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 from collections.abc import Iterator
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -21,8 +22,10 @@ router = APIRouter(prefix="/advice", tags=["advice"])
 
 SECTIONS = [
     ("what", "Suggested action"),
-    ("target_allocation", "Target allocation"),
-    ("suggested_instruments", "Example instruments"),
+    ("positions", "Positions: what to hold, and why"),
+    ("rebalance", "Trades to get there (at latest prices)"),
+    ("contribution_plan", "How to split each contribution"),
+    ("target_allocation", "Resulting asset mix"),
     ("why", "Why"),
     ("expected_behavior", "Expected behaviour (estimate, not a guarantee)"),
     ("goal_probability", "Estimated goal probability"),
@@ -108,13 +111,20 @@ def stream_advice(
         except GoalAnalysisError:
             goal_analysis = None
 
+    holding_ages: dict[str, int] = {}
     if payload.holdings is not None:
         holdings = payload.holdings
     else:
+        saved_holdings = db.query(Holding).filter(Holding.investor_id == investor.id).all()
         holdings = [
-            PortfolioHoldingIn(ticker=h.ticker, quantity=h.quantity, cost_basis=h.cost_basis)
-            for h in db.query(Holding).filter(Holding.investor_id == investor.id).all()
+            PortfolioHoldingIn(ticker=h.ticker, quantity=h.quantity, cost_basis=h.cost_basis) for h in saved_holdings
         ]
+        now = datetime.now(timezone.utc).replace(tzinfo=None)  # acquired_at is stored as naive UTC
+        for h in saved_holdings:  # earliest purchase per ticker, in whole months, for long/short-term tax notes
+            if h.acquired_at:
+                months = int((now - h.acquired_at).days / 30.4375)
+                key = h.ticker.strip().upper()
+                holding_ages[key] = max(months, holding_ages.get(key, 0))
 
     country = payload.country or profile.country
     try:
@@ -134,6 +144,7 @@ def stream_advice(
         },
         "goal": goal_dict,
         "goal_analysis": goal_analysis,
+        "holding_ages": holding_ages,
         "default_allocation": default_allocation,
         "analysis_request": {
             "holdings": [h.model_dump() for h in holdings],
@@ -180,7 +191,11 @@ def stream_advice(
                         if recommendation.get("goal_probability_method") == "monte_carlo"
                         else "Goal probability (model estimate — no goal selected)"
                     )
+                if recommendation.get(key) in (None, [], {}):
+                    continue  # e.g. no trades without a portfolio, no split without a contribution
                 yield _sse("section", {"key": key, "title": title, "content": recommendation[key]})
+            if recommendation.get("adjustments"):
+                yield _sse("section", {"key": "adjustments", "title": "Automatic corrections", "content": recommendation["adjustments"]})
             yield _sse(
                 "section",
                 {

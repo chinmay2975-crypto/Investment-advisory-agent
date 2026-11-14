@@ -1,3 +1,4 @@
+import { ContributionSplit, type ContributionPlan, type Position, PositionsTable, type Rebalance, TradesTable } from "@/components/AdvicePlan";
 import { CheckCheck, Download, Loader2, Send, ThumbsUp } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -30,6 +31,9 @@ type Payload = {
   risks: string[];
   suggested_instruments: string[];
   target_allocation: Record<string, number>;
+  positions?: Position[];
+  rebalance?: Rebalance | null;
+  contribution_plan?: ContributionPlan | null;
 };
 
 function Detail({ rec }: { rec: Recommendation }) {
@@ -43,12 +47,28 @@ function Detail({ rec }: { rec: Recommendation }) {
             {k}: {v}%
           </Badge>
         ))}
-        {(p.suggested_instruments ?? []).map((i) => (
-          <Badge key={i} variant="outline">
-            {i}
-          </Badge>
-        ))}
+        {!p.positions &&
+          (p.suggested_instruments ?? []).map((i) => (
+            <Badge key={i} variant="outline">
+              {i}
+            </Badge>
+          ))}
       </div>
+      {p.positions && p.positions.length > 0 && (
+        <div>
+          <p className="text-xs font-medium uppercase text-muted-foreground">Positions</p>
+          <PositionsTable positions={p.positions} />
+        </div>
+      )}
+      {p.rebalance && (
+        <div>
+          <p className="mb-1 text-xs font-medium uppercase text-muted-foreground">Trades to get there (prices when generated)</p>
+          <TradesTable rebalance={p.rebalance} />
+        </div>
+      )}
+      {p.contribution_plan && p.rebalance && (
+        <ContributionSplit plan={p.contribution_plan} currency={p.rebalance.currency} />
+      )}
       <div>
         <p className="text-xs font-medium uppercase text-muted-foreground">Why</p>
         <p className="leading-relaxed">{p.why}</p>

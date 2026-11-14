@@ -82,6 +82,24 @@ def fetch_ticker_metadata(ticker: str) -> dict:
     return _cached_metadata(ticker.strip().upper(), _today())
 
 
+@lru_cache(maxsize=8)
+def _cached_batch_closes(tickers: tuple[str, ...], period: str, _day: str) -> pd.DataFrame:
+    try:
+        data = yf.download(list(tickers), period=period, auto_adjust=True, progress=False, threads=True)
+        closes = data["Close"]
+    except Exception:
+        return pd.DataFrame()
+    if isinstance(closes, pd.Series):  # single ticker
+        closes = closes.to_frame(tickers[0])
+    return closes.dropna(axis=1, how="all")
+
+
+def fetch_batch_closes(tickers: list[str], period: str = "1y") -> pd.DataFrame:
+    """Daily closes for many tickers in one request (one column per ticker that has data).
+    Used to screen the instrument universe; cached per day."""
+    return _cached_batch_closes(tuple(sorted(set(tickers))), period, _today())
+
+
 def fetch_fx_history(from_currency: str, to_currency: str, period: str) -> pd.Series:
     """Daily rate to multiply a `from_currency` amount by to get `to_currency`."""
     if from_currency == to_currency:

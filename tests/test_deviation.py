@@ -80,3 +80,17 @@ def test_falls_back_to_default_assumption_and_tolerates_missing_benchmark():
     assert result["expected_return_source"] == "default_assumption"
     assert result["benchmark_return_pct"] is None
     assert result["excess_vs_benchmark_pct"] is None
+
+
+def test_position_level_suggestions_are_scored_by_target_weight():
+    generated_at = datetime.now(timezone.utc) - timedelta(days=60)
+    payload = {
+        "suggested_instruments": ["VTI", "BND"],
+        "positions": [{"ticker": "VTI", "target_weight": 75}, {"ticker": "BND", "target_weight": 25},
+                      {"ticker": "SOLD", "target_weight": 0}],
+    }
+    fakes = {"VTI": FakeTicker(100.0, 110.0), "BND": FakeTicker(50.0, 49.0), "^GSPC": EmptyTicker()}
+    with patch("app.services.deviation.yf.Ticker", side_effect=lambda t: fakes[t]):
+        result = compute_deviation(payload, generated_at)
+    assert result["realized_return_pct"] == 7.0  # 0.75 * 10% + 0.25 * -2%, not the equal-weighted 4%
+    assert result["weighting"] == "target_weights"

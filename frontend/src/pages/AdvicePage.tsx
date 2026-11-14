@@ -5,6 +5,7 @@ import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recha
 
 import { useCountries, useGoals, useHoldings, useProfile } from "@/api/hooks";
 import { type AdviceContext, type AdviceSection, type AdviceStage, streamAdvice } from "@/api/sse";
+import { ContributionSplit, type ContributionPlan, type Position, PositionsTable, type Rebalance, TradesTable } from "@/components/AdvicePlan";
 import { PageHeader } from "@/components/StateViews";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -17,7 +18,9 @@ const STAGES = [
   { stage: "analyze_portfolio", label: "Analysing your portfolio" },
   { stage: "load_country_context", label: "Loading country conventions" },
   { stage: "retrieve_market_context", label: "Retrieving market context" },
+  { stage: "screen_instruments", label: "Screening instruments on live data" },
   { stage: "generate_advice", label: "Generating suggestion" },
+  { stage: "build_plan", label: "Checking tickers and computing trades" },
 ];
 
 type RunState = {
@@ -29,8 +32,22 @@ type RunState = {
 };
 const EMPTY: RunState = { stages: {}, context: null, sections: [], done: null, error: null };
 
-function SectionBody({ section }: { section: AdviceSection }) {
+function SectionBody({ section, currency }: { section: AdviceSection; currency: string }) {
   const { key, content } = section;
+  if (key === "positions" && Array.isArray(content)) return <PositionsTable positions={content as Position[]} />;
+  if (key === "rebalance" && content && typeof content === "object") return <TradesTable rebalance={content as Rebalance} />;
+  if (key === "contribution_plan" && content && typeof content === "object") {
+    return <ContributionSplit plan={content as ContributionPlan} currency={currency} />;
+  }
+  if (key === "adjustments" && Array.isArray(content)) {
+    return (
+      <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
+        {content.map((note) => (
+          <li key={String(note)}>{String(note)}</li>
+        ))}
+      </ul>
+    );
+  }
   if (key === "target_allocation" && content && typeof content === "object") {
     const data = Object.entries(content as Record<string, number>).map(([name, value]) => ({ name, value }));
     return (
@@ -289,7 +306,7 @@ export default function AdvicePage() {
                   <CardDescription className="text-xs font-medium uppercase tracking-wide">{section.title}</CardDescription>
                 </CardHeader>
                 <CardContent className={section.key === "what" ? "text-lg font-medium" : "text-sm"}>
-                  <SectionBody section={section} />
+                  <SectionBody section={section} currency={run.context?.currency ?? "USD"} />
                 </CardContent>
               </Card>
             ))}

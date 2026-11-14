@@ -172,89 +172,132 @@ def generate_recommendation(prompt: str, router: LLMRouter) -> tuple[Recommendat
     return router.generate(prompt, RecommendationOutput)
 
 
-ADVICE_TEMPLATE = """You are an investment information assistant producing a structured, general-information
-portfolio suggestion. You are not a licensed adviser; frame everything as general information.
+ADVICE_TEMPLATE = """You are an investment information assistant. Produce a specific, position-level portfolio
+suggestion for this investor. It is general information, not licensed advice. Amounts are in {currency}.
 
-MARKET / COUNTRY CONTEXT (use these conventions; quote amounts in {currency})
-- Country: {country_name} ({country_code}), currency {currency}
-- Local benchmark: {benchmark_name} ({benchmark_ticker})
-- Risk-free rate proxy: {risk_free_label} = {risk_free_rate:.2%} ({risk_free_source})
-- Capital gains rules ({tax_as_of}, general information only):
-{tax_summary}
-- Common tax-advantaged accounts: {accounts}
+MARKET: {country_name}; benchmark {benchmark_name}; risk-free rate {risk_free_rate:.2%}
+Tax rules ({tax_as_of}): {tax_summary}
+Tax-advantaged accounts: {accounts}
 
-INVESTOR PROFILE
-- Risk cadence: {risk_cadence}
-- Horizon: {horizon_years} years
-- Preferences: {preferences}
-- Restrictions: {restrictions}
-- Default allocation template for this risk cadence: {default_allocation}
+INVESTOR: {risk_cadence} risk, {horizon_years}-year horizon. Guideline mix for this risk level: {default_allocation}.
+Preferences: {preferences}. Restrictions: {restrictions}.
 
 GOAL
 {goal_section}
-CURRENT PORTFOLIO ANALYSIS
+PORTFOLIO
 {portfolio_section}
+CURRENT HOLDINGS (ticker | name | sector | weight | {lookback} return | gain on cost | tax term)
+{holdings_section}
 
-MARKET CONTEXT (retrieved, cite what you use and its source/date; do not treat as guaranteed future fact)
+CANDIDATES YOU MAY ADD (ticker | name | type | 1y return | volatility) -- verified against live prices,
+screened from a curated list by 1-year return per unit of risk
+{candidates_section}
+
+RECENT MARKET CONTEXT (not guaranteed fact)
 {context_section}
 
 INSTRUCTIONS
-Respond with a structured suggestion. Keep these strictly separate:
-- `what`: the concrete suggested action -- a short summary plus target_allocation (percentages by asset
-  class) and suggested_instruments (funds/ETFs/tickers listed in {country_name} where possible).
-- `why`: the rationale, grounded in the profile, goal, current portfolio analysis and market context,
-  referencing the local benchmark, risk-free rate and tax-advantaged accounts where relevant.
-- `expected_behavior`: how this is expected to behave (an estimate, not a guarantee).
-- `goal_probability`: estimated probability (0.0-1.0) of meeting the goal (0.5 if no goal is set).
-- `risks`: specific risks and caveats, including currency risk for any non-{currency} exposure.
-Do not blend rationale, prediction, or fact into `what`.
+- positions: one entry for EVERY current holding (target_weight 0 means sell it all) plus any
+  candidates you add. Use only tickers listed above, written exactly. target_weight is a percent of the
+  whole portfolio and all weights must sum to 100. Aim for {min_positions}-10 positions above 0, no
+  single stock above {stock_cap}%, and an asset mix close to the guideline unless the goal justifies otherwise.
+- reason: ONE sentence, at most 25 words, specific to that instrument and citing a number shown above.
+  Do not sell a holding only because of one weak year; say what replaces it.
+- what: 1-2 sentences naming the main moves by ticker.
+- why: at most 90 words, tied to the profile, goal and portfolio figures above.
+- expected_behavior: at most 50 words; an estimate, not a guarantee.
+- goal_probability: 0.0-1.0 estimate of meeting the goal (0.5 if no goal).
+- risks: 3-4 short, specific items (include currency risk for any non-{currency} exposure).
 """
+
+STOCK_CAP = {"Conservative": 10, "Balanced": 15, "Aggressive": 20}
+MAX_CONTEXT_DOCS = 5
+MAX_CONTEXT_CHARS = 280
 
 
 def _goal_section(goal: dict | None, goal_analysis: dict | None) -> str:
     if not goal:
-        return "- No specific goal selected; give general long-term guidance for this profile.\n"
+        return "- No specific goal selected; plan for long-term growth suited to this profile.\n"
     lines = (
-        f"- Category: {goal.get('category')}\n"
-        f"- Target amount: {goal.get('target_amount')}\n"
-        f"- Current amount: {goal.get('current_amount')}\n"
-        f"- Target date: {goal.get('target_date')}\n"
+        f"- {goal.get('category')}: reach {goal.get('target_amount')} by {str(goal.get('target_date'))[:10]}, "
+        f"{goal.get('current_amount')} saved so far\n"
     )
     goal_analysis_section, _ = _grounding_sections({}, goal, goal_analysis, [])
     return lines + goal_analysis_section
 
 
-def _portfolio_section(analysis: dict | None) -> str:
+def _pct(value, signed: bool = False) -> str:
+    if value is None:
+        return "n/a"
+    return f"{value:+.0%}" if signed else f"{value:.0%}"
+
+
+def _portfolio_section(analysis: dict | None, diagnostics: list[dict]) -> str:
     if not analysis or not analysis.get("holdings"):
-        return "- No current holdings provided.\n"
-
-    def pct(value) -> str:
-        return "n/a" if value is None else f"{value:.2%}"
-
-    currency = analysis["base_currency"]
+        return "- No current holdings: build a new portfolio from the candidates.\n"
+    by_class: dict[str, float] = {}
+    for d in diagnostics:  # asset classes from the curated universe (a gold ETF is gold, not "stocks")
+        by_class[d["asset_class"]] = by_class.get(d["asset_class"], 0) + d["weight"] / 100
     lines = [
-        f"- Total value: {analysis['total_value_base']:,.2f} {currency}",
-        f"- Allocation by country: {analysis['allocation_by_country']}",
-        f"- Allocation by asset class: {analysis['allocation_by_asset_class']}",
-        f"- Allocation by sector: {analysis['allocation_by_sector']}",
-        f"- Currency exposure: {analysis['currency_exposure']}",
+        f"- Total value {analysis['total_value_base']:,.0f} {analysis['base_currency']}; "
+        f"by asset class {_rounded(by_class or analysis['allocation_by_asset_class'])}"
     ]
     metrics = analysis.get("combined_metrics")
     if metrics:
         lines.append(
-            f"- {analysis['lookback']} return {pct(metrics['total_return'])} vs {metrics['benchmark_name']} "
-            f"{pct(metrics['benchmark_total_return'])}; volatility {pct(metrics['annualized_volatility'])}; "
-            f"Sharpe {metrics['sharpe_ratio']}; beta {metrics['beta']}; max drawdown {pct(metrics['max_drawdown'])}"
+            f"- {analysis['lookback']} return {_pct(metrics['total_return'], True)} vs {metrics['benchmark_name']} "
+            f"{_pct(metrics['benchmark_total_return'], True)}; volatility {_pct(metrics['annualized_volatility'])}; "
+            f"Sharpe {_num(metrics['sharpe_ratio'])}; max drawdown {_pct(metrics['max_drawdown'])}"
         )
     concentration = analysis.get("concentration")
     if concentration:
         lines.append(
-            f"- Concentration: HHI {concentration['hhi']:.3f}, largest position "
-            f"{concentration['largest_position_ticker']} at {pct(concentration['largest_position_weight'])}"
+            f"- Largest position {concentration['largest_position_ticker']} at "
+            f"{_pct(concentration['largest_position_weight'])}; about {concentration['effective_holdings']:.1f} effective holdings"
         )
-    top = sorted(analysis["holdings"], key=lambda h: h["weight"] or 0, reverse=True)[:10]
-    lines.append("- Top holdings: " + ", ".join(f"{h['ticker']} {pct(h['weight'])}" for h in top))
     return "\n".join(lines) + "\n"
+
+
+def _num(value) -> str:
+    return "n/a" if value is None else f"{value:.2f}"
+
+
+def _rounded(weights: dict) -> str:
+    return ", ".join(f"{k} {v:.0%}" for k, v in sorted(weights.items(), key=lambda kv: kv[1], reverse=True))
+
+
+def _distinct_docs(docs: list[dict]) -> list[dict]:
+    """Daily index closes for the same index are near-duplicates: keep the most recent of each,
+    so the context budget goes to different facts."""
+    latest: dict[tuple, dict] = {}
+    for doc in docs:
+        meta = doc.get("metadata") or {}
+        subject = doc["text"].split(" closed at")[0] if " closed at" in doc["text"] else doc["text"]
+        key = (meta.get("category"), subject)
+        if key not in latest or str(meta.get("as_of", "")) > str((latest[key].get("metadata") or {}).get("as_of", "")):
+            latest[key] = doc
+    return list(latest.values())[:MAX_CONTEXT_DOCS]
+
+
+def _holdings_section(diagnostics: list[dict]) -> str:
+    if not diagnostics:
+        return "- none"
+    return "\n".join(
+        f"{d['ticker']} | {(d.get('name') or '')[:28]} | {d.get('sector') or 'n/a'} | {d['weight']:.1f}% | "
+        f"{_pct(d.get('period_return'), True)} | {_pct(d.get('gain_pct'), True)} | {d.get('tax_term') or 'n/a'}"
+        for d in diagnostics
+    )
+
+
+def _candidates_section(candidates: list[dict]) -> str:
+    if not candidates:
+        return "- none available today; work with the current holdings only"
+    return "\n".join(
+        f"{c['ticker']} | {c['name'][:34]} | {c['category']} | "
+        # cash-like funds pay their income out, so a price return near zero would mislead
+        f"{'pays about the risk-free rate' if c['asset_class'] == 'cash' else _pct(c['return_1y'], True)} | {_pct(c['volatility'])}"
+        for c in candidates
+    )
 
 
 def build_advice_prompt(
@@ -265,26 +308,31 @@ def build_advice_prompt(
     default_allocation: dict,
     country_context: dict,
     portfolio_analysis: dict | None,
+    holding_diagnostics: list[dict] | None = None,
+    candidates: list[dict] | None = None,
 ) -> str:
-    _, context_section = _grounding_sections(profile, goal or {}, None, context_docs)
+    docs = [{**doc, "text": doc["text"][:MAX_CONTEXT_CHARS]} for doc in _distinct_docs(context_docs or [])]
+    _, context_section = _grounding_sections(profile, goal or {}, None, docs)
+    has_holdings = bool(portfolio_analysis and portfolio_analysis.get("holdings"))
     return ADVICE_TEMPLATE.format(
         country_name=country_context["name"],
-        country_code=country_context["code"],
         currency=country_context["currency"],
         benchmark_name=country_context["benchmark_name"],
-        benchmark_ticker=country_context["benchmark_ticker"],
-        risk_free_label=country_context["risk_free_label"],
         risk_free_rate=country_context["risk_free_rate"],
-        risk_free_source=country_context["risk_free_source"],
         tax_as_of=country_context["tax_as_of"],
-        tax_summary="\n".join(f"  - {line}" for line in country_context["tax_summary"]),
+        tax_summary=" ".join(country_context["tax_summary"]),
         accounts=", ".join(country_context["tax_advantaged_accounts"]),
         risk_cadence=profile.get("risk_cadence"),
         horizon_years=profile.get("horizon_years"),
-        preferences=profile.get("preferences") or {},
-        restrictions=profile.get("restrictions") or {},
-        default_allocation=default_allocation,
+        preferences=profile.get("preferences") or "none",
+        restrictions=profile.get("restrictions") or "none",
+        default_allocation=", ".join(f"{k} {v}%" for k, v in default_allocation.items()),
         goal_section=_goal_section(goal, goal_analysis),
-        portfolio_section=_portfolio_section(portfolio_analysis),
+        portfolio_section=_portfolio_section(portfolio_analysis, holding_diagnostics or []),
+        lookback=(portfolio_analysis or {}).get("lookback", "1y"),
+        holdings_section=_holdings_section(holding_diagnostics or []),
+        candidates_section=_candidates_section(candidates or []),
         context_section=context_section,
+        min_positions=4 if has_holdings else 5,
+        stock_cap=STOCK_CAP.get(profile.get("risk_cadence") or "", 15),
     )

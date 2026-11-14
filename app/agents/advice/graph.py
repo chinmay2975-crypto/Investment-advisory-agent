@@ -2,9 +2,11 @@ from langgraph.graph import END, START, StateGraph
 
 from app.agents.advice.nodes import (
     analyze_portfolio_node,
+    build_plan_node,
     generate_advice_node,
     load_country_context_node,
     retrieve_market_context_node,
+    screen_instruments_node,
 )
 from app.agents.advice.state import AdviceState
 
@@ -13,14 +15,18 @@ ADVICE_STAGES = [
     ("analyze_portfolio", "Analysing your portfolio"),
     ("load_country_context", "Loading country conventions"),
     ("retrieve_market_context", "Retrieving market context"),
+    ("screen_instruments", "Screening instruments on live data"),
     ("generate_advice", "Generating suggestion"),
+    ("build_plan", "Checking tickers and computing trades"),
 ]
 
 _NODE_FUNCS = {
     "analyze_portfolio": analyze_portfolio_node,
     "load_country_context": load_country_context_node,
     "retrieve_market_context": retrieve_market_context_node,
+    "screen_instruments": screen_instruments_node,
     "generate_advice": generate_advice_node,
+    "build_plan": build_plan_node,
 }
 
 
