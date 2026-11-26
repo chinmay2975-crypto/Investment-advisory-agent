@@ -1,3 +1,4 @@
+import logging
 import time
 from dataclasses import dataclass, field
 from typing import Type
@@ -5,6 +6,7 @@ from typing import Type
 from app.llm.base import Image, LLMClient, ProviderError, SchemaT
 
 DEFAULT_COOLDOWN_SECONDS = 30.0
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -70,6 +72,7 @@ class LLMRouter:
                 result = call(state.client)
             except ProviderError as exc:
                 cooldown = exc.retry_after if exc.retry_after else DEFAULT_COOLDOWN_SECONDS
+                logger.warning("%s failed (HTTP %s), cooling down %.0fs: %s", state.client.name, exc.status_code, cooldown, str(exc)[:160])
                 state.mark_cooling_down(cooldown)
                 last_error = exc
                 continue
@@ -81,6 +84,7 @@ class LLMRouter:
         soonest = min(order, key=lambda s: s.cooldown_remaining())
         wait = soonest.cooldown_remaining()
         if wait > 0:
+            logger.warning("All providers cooling down; waiting %.0fs to retry %s", wait, soonest.client.name)
             time.sleep(wait)
         try:
             result = call(soonest.client)

@@ -1,8 +1,9 @@
 import base64
+import copy
 from typing import Type
 
 from groq import Groq
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from app.llm.base import Image, LLMClient, ProviderError, SchemaT
 
@@ -22,6 +23,12 @@ class GroqClient(LLMClient):
                 {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode()}"}}
                 for data, mime in images
             ]
+        strict = None if images else strict_json_schema(schema)
+        if strict is not None:
+            # Constrained decoding: the model cannot leave out a field or add one.
+            response_format = {"type": "json_schema", "json_schema": {"name": schema.__name__, "schema": strict, "strict": True}}
+        else:  # the vision model, or a schema strict mode can't express (e.g. free-form dicts)
+            response_format = {"type": "json_object"}
         try:
             response = self._client.chat.completions.create(
                 model=self._vision_model if images else self._model,
@@ -32,7 +39,7 @@ class GroqClient(LLMClient):
                     },
                     {"role": "user", "content": user_content},
                 ],
-                response_format={"type": "json_object"},
+                response_format=response_format,
             )
         except Exception as exc:  # noqa: BLE001 - SDK raises various transport errors
             status_code, retry_after = _classify_groq_error(exc)
@@ -43,6 +50,29 @@ class GroqClient(LLMClient):
             return schema.model_validate_json(content or "")
         except ValidationError as exc:
             raise ProviderError(f"Groq returned output not matching the schema: {exc}", status_code=502) from exc
+
+
+def strict_json_schema(schema: Type[BaseModel]) -> dict | None:
+    """The schema in the form Groq's strict mode requires (every property required, no extra
+    properties), or None when the schema can't be expressed that way: a free-form dict field, or
+    an optional field the model is allowed to leave out."""
+    data = copy.deepcopy(schema.model_json_schema())
+
+    def visit(node) -> bool:
+        if isinstance(node, list):
+            return all(visit(item) for item in node)
+        if not isinstance(node, dict):
+            return True
+        if node.get("type") == "object" or "properties" in node:
+            if isinstance(node.get("additionalProperties"), dict) or "properties" not in node:
+                return False  # dict[str, ...]: keys aren't known in advance
+            if set(node.get("required", [])) != set(node["properties"]):
+                return False  # fields with defaults may be omitted, which strict mode forbids
+            node["additionalProperties"] = False
+        node.pop("default", None)
+        return all(visit(value) for value in node.values())
+
+    return data if visit(data) else None
 
 
 def _classify_groq_error(exc: Exception) -> tuple[int, float | None]:

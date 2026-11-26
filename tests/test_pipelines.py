@@ -285,3 +285,47 @@ def test_pdf_export_includes_positions_and_trades(client, db_session, auth_heade
     assert "Positions" in text and "GILT5YBEES.NS" in text and "reason for RELIANCE.NS" in text
     assert "Trades to get there (INR" in text and "Sell TCS.NS" in text and "Buy GILT5YBEES.NS" in text
     assert "Each monthly contribution of 2,000" in text and "not licensed" in text
+
+
+def test_provider_outage_is_a_clear_503_and_saves_nothing(client, db_session, auth_headers, use_llm, monkeypatch):
+    from app.llm.base import ProviderError
+
+    class Down(LLMClient):
+        name = "down"
+
+        def generate(self, prompt, schema):
+            raise ProviderError("503 UNAVAILABLE", status_code=503)
+
+    monkeypatch.setattr("app.llm.router.time.sleep", lambda s: None)
+    investor, goal = seed(db_session)
+    use_llm(BALANCED)
+    router = LLMRouter([Down()])
+    monkeypatch.setattr("app.agents.advice.nodes.get_router", lambda: router)
+    monkeypatch.setattr("app.agents.common.get_router", lambda: router)
+    headers = auth_headers(investor.id)
+    for url in (f"/investors/{investor.id}/recommendations/?goal_id={goal.id}", f"/investors/{investor.id}/goals/{goal.id}/scenarios/"):
+        response = client.post(url, headers=headers)
+        assert response.status_code == 503 and "try again" in response.json()["detail"]
+        assert response.headers["retry-after"] == "60"
+    assert db_session.query(Recommendation).count() == 0
+
+
+def test_answer_still_unusable_after_retry_is_a_clear_502(client, db_session, auth_headers, use_llm):
+    investor, goal = seed(db_session)
+    use_llm(advice("nonsense", ("RELIANCE.NS", 0), ("TCS.NS", 0), ("MADEUP.NS", 100)))
+    response = client.post(f"/investors/{investor.id}/recommendations/?goal_id={goal.id}", headers=auth_headers(investor.id))
+    assert response.status_code == 502 and "Nothing was saved" in response.json()["detail"]
+
+
+def test_groq_uses_strict_schema_mode_where_possible():
+    from app.agents.refinement.nodes import ConstraintSplit
+    from app.llm.groq_client import strict_json_schema
+    from app.schemas.self_assessment import ReflectionOutput
+
+    for schema in (AdviceOutput, ScenarioOutput, ReflectionOutput):
+        strict = strict_json_schema(schema)
+        assert strict is not None, schema.__name__
+        objects = [strict, *strict.get("$defs", {}).values()]
+        assert all(o["additionalProperties"] is False and set(o["required"]) == set(o["properties"]) for o in objects)
+    assert strict_json_schema(ConstraintSplit) is None  # optional lists: keeps JSON mode
+    assert AdviceOutput.model_json_schema() != strict_json_schema(AdviceOutput)  # original schema left untouched

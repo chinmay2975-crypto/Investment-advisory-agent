@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class RecommendationOutput(BaseModel):
@@ -34,7 +34,7 @@ class RecommendationRead(BaseModel):
 
 class AdvicePosition(BaseModel):
     ticker: str
-    target_weight: float  # percent of the whole portfolio, 0 = sell entirely
+    target_weight: float = Field(description="Percent of the whole portfolio, 0-100 (not a fraction); 0 = sell it all")
     reason: str
 
 
